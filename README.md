@@ -12,7 +12,7 @@ Harsh Ahuja (hahuja1), Intro to AR, Fall 2026
 
 ## How to run Q3
 
-The page loads the model from `assets/`, so it has to be served over HTTP rather than opened as a file.
+The page loads the model from `assets/`, so it needs a local server. Opening the HTML file directly won't load the robot.
 
 ```
 cd Q3
