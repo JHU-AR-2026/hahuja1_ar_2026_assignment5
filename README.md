@@ -23,7 +23,7 @@ Then open http://localhost:8765/q3_robot_ar.html in Chrome.
 
 On a Quest, or in Chrome with the Immersive Web Emulator extension, click the AR button in the bottom right to enter AR. Controls:
 
-- Right trigger: place the robot on the surface you are pointing at (or on the floor in front of you if no surface has been found yet)
+- Right trigger: move the robot to the surface you are pointing at (it starts on the floor in front of you when AR begins)
 - A: walk, press again to pause
 - B: happy expression
 - X: surprised expression

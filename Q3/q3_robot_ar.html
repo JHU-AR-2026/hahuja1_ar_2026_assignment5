@@ -144,10 +144,13 @@ const createScene = async () => {
     BABYLON.WebXRFeatureName.HIT_TEST, "latest", { disablePermanentHitTest: true }
   );
 
-  // Hide the robot when AR starts until it has been placed on a surface.
+  // When AR starts, put the robot on the floor in front of the headset right away so it
+  // is always visible. The right trigger can move it onto a surface afterwards.
   let placed = false;
   xr.baseExperience.onStateChangedObservable.add((state) => {
-    if (state === BABYLON.WebXRState.IN_XR && !placed) robot.setEnabled(false);
+    if (state === BABYLON.WebXRState.IN_XR) {
+      sessionManager.onXRFrameObservable.addOnce(() => placeInFront());
+    }
   });
 
   // Ring that shows where the right controller's ray hits a real surface.
@@ -179,22 +182,34 @@ const createScene = async () => {
   });
 
   // Put the robot at the hit point, turned to face the headset. If no surface has been
-  // found yet, put it on the floor 1.2 m in front of the headset instead.
-  const placeRobot = () => {
+  // found, or the hit is too far away to see the robot, use the floor 1.2 m in front.
+  const MAX_PLACE_DISTANCE = 3;
+  const placeAt = (target) => {
     const cam = xr.baseExperience.camera;
-    let target = lastHitPosition;
-    if (!target) {
-      const forward = cam.getDirection(BABYLON.Axis.Z);
-      forward.y = 0;
-      forward.normalize();
-      target = cam.position.add(forward.scale(1.2));
-      target.y = 0;
-    }
     robot.position.copyFrom(target);
     const toViewer = cam.position.subtract(target);
     robot.rotation.y = Math.atan2(toViewer.x, toViewer.z);
     robot.setEnabled(true);
     placed = true;
+  };
+  const placeInFront = () => {
+    const cam = xr.baseExperience.camera;
+    const forward = cam.getDirection(BABYLON.Axis.Z);
+    forward.y = 0;
+    if (forward.lengthSquared() < 1e-6) forward.set(0, 0, 1);
+    forward.normalize();
+    const target = cam.position.add(forward.scale(1.2));
+    target.y = 0;
+    placeAt(target);
+  };
+  const placeRobot = () => {
+    const cam = xr.baseExperience.camera;
+    if (lastHitPosition && reticle.isVisible &&
+        BABYLON.Vector3.Distance(lastHitPosition, cam.position) < MAX_PLACE_DISTANCE) {
+      placeAt(lastHitPosition);
+    } else {
+      placeInFront();
+    }
   };
 
   let turn = 0;
