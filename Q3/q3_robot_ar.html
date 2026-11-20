@@ -1,0 +1,249 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Assignment 5 - Q3 Robot AR</title>
+  <style>
+    html, body, #renderCanvas { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; }
+    body { background: #2b2b2b; }
+  </style>
+  <script src="https://cdn.babylonjs.com/babylon.js"></script>
+  <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+</head>
+<body>
+<canvas id="renderCanvas"></canvas>
+<script>
+const canvas = document.getElementById("renderCanvas");
+const engine = new BABYLON.Engine(canvas, true);
+
+const MODEL_ROOT = "./assets/";
+const MODEL_FILE = "robot_q2d.glb";
+const ROBOT_SCALE = 0.15;  // the model is 2.6 units tall, so this makes it about 40 cm
+const WALK_STRIDE = 0.8;   // how far the Root bone travels in one loop of Walk (model units)
+const ACTIONS = ["Walk", "Happy", "Surprised"];
+
+const createScene = async () => {
+  const scene = new BABYLON.Scene(engine);
+  scene.clearColor = new BABYLON.Color4(0, 0, 0, 0);
+  new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
+
+  // Camera for the desktop preview. In AR the headset camera takes over.
+  const camera = new BABYLON.ArcRotateCamera("previewCam", Math.PI / 4, Math.PI / 2.3, 1.6,
+    new BABYLON.Vector3(0, 0.2, 0), scene);
+  camera.minZ = 0.01;
+  camera.attachControl(canvas, true);
+
+  // Load the robot without auto-playing any animation, then put it under one parent
+  // node so it can be placed, turned and scaled as a single object.
+  BABYLON.SceneLoader.OnPluginActivatedObservable.addOnce((loader) => {
+    if (loader.name === "gltf") {
+      loader.animationStartMode = BABYLON.GLTFLoaderAnimationStartMode
+        ? BABYLON.GLTFLoaderAnimationStartMode.NONE : 0;
+    }
+  });
+  const result = await BABYLON.SceneLoader.ImportMeshAsync("", MODEL_ROOT, MODEL_FILE, scene);
+  const robot = new BABYLON.TransformNode("robot", scene);
+  result.meshes[0].parent = robot;
+  robot.scaling.setAll(ROBOT_SCALE);
+
+  // The preview camera follows a point at the robot's chest so it stays in view while walking.
+  const chest = new BABYLON.TransformNode("chest", scene);
+  chest.parent = robot;
+  chest.position.y = 1.4;
+  camera.lockedTarget = chest;
+
+  const groups = {};
+  for (const name of ACTIONS) {
+    groups[name] = result.animationGroups.find((g) => g.name === name);
+    if (!groups[name]) console.error("Animation not found in GLB:", name);
+  }
+  const walk = groups.Walk;
+
+  // Walk moves the Root bone forward by WALK_STRIDE and then jumps back to the start.
+  // Each time it loops, shift the whole robot forward by the same amount so it keeps
+  // walking instead of snapping back. getDirection includes the robot's scale.
+  walk.onAnimationGroupLoopObservable.add(() => {
+    robot.position.addInPlace(robot.getDirection(BABYLON.Axis.Z).scale(WALK_STRIDE));
+  });
+
+  // Label above the robot's head showing the current action.
+  const labelTex = new BABYLON.DynamicTexture("labelTex", { width: 512, height: 128 }, scene, true);
+  labelTex.hasAlpha = true;
+  const labelMat = new BABYLON.StandardMaterial("labelMat", scene);
+  labelMat.diffuseTexture = labelTex;
+  labelMat.emissiveColor = BABYLON.Color3.White();
+  labelMat.disableLighting = true;
+  labelMat.useAlphaFromDiffuseTexture = true;
+  labelMat.backFaceCulling = false;
+  const label = BABYLON.MeshBuilder.CreatePlane("label", { width: 3, height: 0.75 }, scene);
+  label.material = labelMat;
+  label.parent = robot;
+  label.position.y = 3.2;
+  label.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
+  const showLabel = (text) => {
+    labelTex.getContext().clearRect(0, 0, 512, 128);
+    labelTex.drawText(text, null, 88, "bold 64px Arial", "white", "rgba(0, 0, 0, 0.55)", true);
+  };
+  showLabel("Ready");
+
+  // One action at a time. Walk toggles between walking and paused, so the robot keeps
+  // the distance it has already covered. Happy and Surprised play once from the start.
+  let currentIndex = -1;
+  const resetFace = (g) => {
+    if (g.isStarted) {
+      g.goToFrame(g.from);
+      g.stop();
+    }
+  };
+  const playAction = (name) => {
+    if (name === "Walk") {
+      resetFace(groups.Happy);
+      resetFace(groups.Surprised);
+      if (walk.isPlaying) {
+        walk.pause();
+        showLabel("Walk (paused)");
+      } else {
+        walk.play(true);
+        showLabel("Walk");
+      }
+    } else {
+      if (walk.isPlaying) walk.pause();
+      resetFace(groups.Happy);
+      resetFace(groups.Surprised);
+      groups[name].start(false);
+      showLabel(name);
+    }
+    currentIndex = ACTIONS.indexOf(name);
+  };
+  const nextAction = () => playAction(ACTIONS[(currentIndex + 1) % ACTIONS.length]);
+
+  // Desktop preview controls: 1 Walk, 2 Happy, 3 Surprised, Space cycles, R resets.
+  scene.onKeyboardObservable.add((kb) => {
+    if (kb.type !== BABYLON.KeyboardEventTypes.KEYDOWN) return;
+    const key = kb.event.key.toLowerCase();
+    if (key === "1") playAction("Walk");
+    if (key === "2") playAction("Happy");
+    if (key === "3") playAction("Surprised");
+    if (key === " ") nextAction();
+    if (key === "r") robot.position.setAll(0);
+  });
+
+  const arSupported = await BABYLON.WebXRSessionManager.IsSessionSupportedAsync("immersive-ar");
+  if (!arSupported) {
+    console.log("immersive-ar not available, running the desktop preview only");
+    return scene;
+  }
+
+  const xr = await scene.createDefaultXRExperienceAsync({
+    uiOptions: { sessionMode: "immersive-ar", referenceSpaceType: "local-floor" },
+    disableTeleportation: true,
+  });
+  const sessionManager = xr.baseExperience.sessionManager;
+  xr.baseExperience.featuresManager.enableFeature(
+    BABYLON.WebXRFeatureName.HIT_TEST, "latest", { disablePermanentHitTest: true }
+  );
+
+  // Hide the robot when AR starts until it has been placed on a surface.
+  let placed = false;
+  xr.baseExperience.onStateChangedObservable.add((state) => {
+    if (state === BABYLON.WebXRState.IN_XR && !placed) robot.setEnabled(false);
+  });
+
+  // Ring that shows where the right controller's ray hits a real surface.
+  const reticle = BABYLON.MeshBuilder.CreateTorus("reticle", { diameter: 0.15, thickness: 0.01 }, scene);
+  const reticleMat = new BABYLON.StandardMaterial("reticleMat", scene);
+  reticleMat.emissiveColor = new BABYLON.Color3(0.2, 1, 0.4);
+  reticleMat.disableLighting = true;
+  reticle.material = reticleMat;
+  reticle.isVisible = false;
+
+  let hitTestSource = null;
+  let lastHitPosition = null;
+  sessionManager.onXRFrameObservable.add((frame) => {
+    if (!hitTestSource) return;
+    const results = frame.getHitTestResults(hitTestSource);
+    const pose = results.length > 0 ? results[0].getPose(sessionManager.referenceSpace) : null;
+    if (pose) {
+      const p = pose.transform.position;
+      lastHitPosition = new BABYLON.Vector3(p.x, p.y, p.z);
+      reticle.position.copyFrom(lastHitPosition);
+      reticle.isVisible = true;
+    } else {
+      reticle.isVisible = false;
+    }
+  });
+  sessionManager.onXRSessionEnded.add(() => {
+    hitTestSource = null;
+    reticle.isVisible = false;
+  });
+
+  // Put the robot at the hit point, turned to face the headset. If no surface has been
+  // found yet, put it on the floor 1.2 m in front of the headset instead.
+  const placeRobot = () => {
+    const cam = xr.baseExperience.camera;
+    let target = lastHitPosition;
+    if (!target) {
+      const forward = cam.getDirection(BABYLON.Axis.Z);
+      forward.y = 0;
+      forward.normalize();
+      target = cam.position.add(forward.scale(1.2));
+      target.y = 0;
+    }
+    robot.position.copyFrom(target);
+    const toViewer = cam.position.subtract(target);
+    robot.rotation.y = Math.atan2(toViewer.x, toViewer.z);
+    robot.setEnabled(true);
+    placed = true;
+  };
+
+  let turn = 0;
+  const onPress = (component, action) => {
+    if (!component) return;
+    component.onButtonStateChangedObservable.add(() => {
+      if (component.changes.pressed && component.pressed) action();
+    });
+  };
+
+  xr.input.onControllerAddedObservable.add((controller) => {
+    controller.onMotionControllerInitObservable.add(async (motionController) => {
+      const handedness = controller.inputSource.handedness;
+
+      if (handedness === "right") {
+        try {
+          hitTestSource = await sessionManager.session.requestHitTestSource({
+            space: controller.inputSource.targetRaySpace,
+          });
+        } catch (err) {
+          console.error("requestHitTestSource failed:", err);
+        }
+        onPress(motionController.getComponent("xr-standard-trigger"), placeRobot);
+        onPress(motionController.getComponent("a-button"), () => placed && playAction("Walk"));
+        onPress(motionController.getComponent("b-button"), () => placed && playAction("Happy"));
+      }
+
+      if (handedness === "left") {
+        onPress(motionController.getComponent("x-button"), () => placed && playAction("Surprised"));
+        onPress(motionController.getComponent("y-button"), () => placed && nextAction());
+        const stick = motionController.getComponent("xr-standard-thumbstick");
+        if (stick) stick.onAxisValueChangedObservable.add((axes) => { turn = axes.x; });
+      }
+    });
+  });
+
+  // Left thumbstick turns the robot so you can steer where it walks.
+  scene.onBeforeRenderObservable.add(() => {
+    if (!placed || Math.abs(turn) < 0.1) return;
+    robot.rotation.y += turn * 1.5 * engine.getDeltaTime() / 1000;
+  });
+
+  return scene;
+};
+
+createScene().then((scene) => {
+  engine.runRenderLoop(() => scene.render());
+});
+window.addEventListener("resize", () => engine.resize());
+</script>
+</body>
+</html>
